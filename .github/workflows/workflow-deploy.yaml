@@ -61,17 +61,26 @@ jobs:
             --dry-run=client -o yaml | kubectl apply -f -
           kubectl apply -f "k8s/configmap-${ENV_NAME}.yaml"
 
-      - name: Run DB migration
+        - name: Run DB migration
         run: |
           kubectl delete job devops-project-job -n "$NS" --ignore-not-found
           kubectl apply -f k8s/job.yaml
-          kubectl -n "$NS" wait job/devops-project-job \
-            --for=condition=complete --for=condition=failed --timeout=10m
-          if [ "$(kubectl -n "$NS" get job devops-project-job -o jsonpath='{.status.succeeded}')" != "1" ]; then
-            echo "::error::migration job failed"
-            kubectl -n "$NS" logs job/devops-project-job --tail=50
-            exit 1
-          fi
+          # รอจน Job จบ (Complete หรือ Failed) ไม่เกิน 10 นาที
+          for i in $(seq 1 120); do
+            STATE=$(kubectl -n "$NS" get job devops-project-job \
+              -o jsonpath='{.status.conditions[?(@.status=="True")].type}')
+            if echo "$STATE" | grep -qw Complete; then
+              echo "migration completed"
+              exit 0
+            fi
+            if echo "$STATE" | grep -qw Failed; then
+              break
+            fi
+            sleep 5
+          done
+          echo "::error::migration job failed or timed out (state: ${STATE:-none})"
+          kubectl -n "$NS" logs job/devops-project-job --tail=50 || true
+          exit 1
 
       - name: Deploy app
         run: |
