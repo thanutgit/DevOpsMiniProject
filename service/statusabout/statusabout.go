@@ -27,12 +27,15 @@ var routeDescriptions = map[string]string{
 	"DELETE /user": "Delete user",
 	"GET /livez":   "Liveness probe (process only)",
 	"GET /readyz":  "Readiness probe (pings database)",
-	"GET /grafana": "Grafana dashboard",
+}
+
+var externalRoutes = []string{
+	"GET /grafana - Grafana dashboard (Ingress → monitoring)",
 }
 
 func (s statusAbout) GetAllInfo(c fiber.Ctx) error {
 	cfg := s.cfg
-	routes := c.App().GetRoutes()
+	routes := c.App().GetRoutes(true) // true = ไม่เอา middleware ที่ลงทะเบียนด้วย app.Use
 	var endPoints strings.Builder
 	for _, route := range routes {
 		if route.Method == "HEAD" {
@@ -44,6 +47,9 @@ func (s statusAbout) GetAllInfo(c fiber.Ctx) error {
 			continue
 		}
 		endPoints.WriteString(fmt.Sprintf("\t%s %s - %s\n", route.Method, route.Path, desc))
+	}
+	for _, r := range externalRoutes {
+		endPoints.WriteString(fmt.Sprintf("\t%s\n", r))
 	}
 
 	env := cfg.Server.Env
