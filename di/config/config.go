@@ -30,7 +30,7 @@ func GetConfig() Config {
 	config := Config{}
 	_ = godotenv.Load()
 
-	envconfig.MustProcess("app", &config.Server)
-	envconfig.MustProcess("database", &config.Database)
+	envconfig.MustProcess("", &config.Server)
+	envconfig.MustProcess("", &config.Database)
 	return config
 }

@@ -22,6 +22,7 @@ spec:
         options:
           - name: ndots
             value: "1"
+      automountServiceAccountToken: false
       containers:
         - name: app
           image: ghcr.io/thanutgit/devopsminiproject:VERSION
@@ -59,6 +60,12 @@ spec:
             - configMapRef:
                 name: devops-project-config-map
           imagePullPolicy: IfNotPresent
+          env:
+            - name: APP_ENV
+              valueFrom:
+                configMapKeyRef:
+                  name: app-config
+                  key: ENV
           resources:
             limits:
               memory: "256Mi"
