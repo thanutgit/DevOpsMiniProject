@@ -3,11 +3,11 @@ package statushome
 import (
 	"fmt"
 	"os"
-
+	"context"
 	"DevOpsMiniProject/util"
-
+	"errors"
 	"DevOpsMiniProject/repository"
-
+	"time"
 	"github.com/gofiber/fiber/v3"
 )
 
@@ -27,9 +27,15 @@ func (s statusHome) GetAllInfo(c fiber.Ctx) error {
 	hostname, _ := os.Hostname()
 	uptime := util.Uptime()
 	totalRequests := int64(util.GetTotalRequests())
+	ctx, cancel := context.WithTimeout(c.Context(), 1*time.Second)
+	defer cancel()
 	dbStatus := "🟢connected"
-	if err := s.userRepository.PingDB(c.Context()); err != nil {
-		dbStatus = "🔴disconnected"
+	if err := s.userRepository.PingDB(ctx); err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			dbStatus = "🟡timeout"
+		} else {
+			dbStatus = "🔴disconnected"
+		}
 	}
 	redisStatus := "🟡Not Configured"
 	buildTime := util.Buildtime()
