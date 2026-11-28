@@ -61,7 +61,7 @@ jobs:
             --dry-run=client -o yaml | kubectl apply -f -
           kubectl apply -f "k8s/configmap-${ENV_NAME}.yaml"
 
-        - name: Run DB migration
+      - name: Run DB migration
         run: |
           kubectl delete job devops-project-job -n "$NS" --ignore-not-found
           kubectl apply -f k8s/job.yaml
