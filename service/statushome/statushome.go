@@ -20,7 +20,6 @@ type statusHome struct {
 }
 
 func (s statusHome) GetAllInfo(c fiber.Ctx) error {
-	util.IncrementRequest()
 	environment := os.Getenv("APP_ENV")
 	status := "Running"
 	version := util.Version
