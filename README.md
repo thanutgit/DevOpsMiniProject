@@ -346,9 +346,7 @@ go test ./... -race -cover
 - **Load testing ด้วย k6** ยิง traffic เข้า API เพื่อยืนยันว่า HPA scale replicas
   ขึ้นเมื่อ CPU สูงต่อเนื่อง และ scale ลงหลังพ้น stabilization window
 
-<!-- ย้ายไฟล์ image.png เดิมมาไว้ที่ docs/ แล้วตั้งชื่อให้ตรงกับด้านล่าง -->
 ![Grafana dashboard แสดง CPU และ memory ของ pod](docs/grafana.png)
-![HPA scale replicas ระหว่าง load test ด้วย k6](docs/hpa-scaling.png)
 
 ---
 
