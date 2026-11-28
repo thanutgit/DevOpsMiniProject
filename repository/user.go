@@ -4,8 +4,6 @@ import (
 	"DevOpsMiniProject/entity"
 	"context"
 	"errors"
-	"fmt"
-
 	"gorm.io/gorm"
 )
 
@@ -48,7 +46,6 @@ func (u userRepository) GetAllUser() ([]entity.User, error) {
 	if result.Error != nil {
 		return nil, result.Error
 	}
-	fmt.Println("Row found:", result.RowsAffected)
 	return users, nil
 }
 

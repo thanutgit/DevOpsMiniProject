@@ -1,14 +1,14 @@
 package statushome
 
 import (
-	"fmt"
-	"os"
-	"context"
-	"DevOpsMiniProject/util"
-	"errors"
 	"DevOpsMiniProject/repository"
-	"time"
+	"DevOpsMiniProject/util"
+	"context"
+	"errors"
+	"fmt"
 	"github.com/gofiber/fiber/v3"
+	"os"
+	"time"
 )
 
 type StatusHome interface {
