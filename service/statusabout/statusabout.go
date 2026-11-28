@@ -12,10 +12,12 @@ import (
 )
 
 type StatusAbout interface {
-	GetAllInfo(c fiber.Ctx, cfg *config.Config) error
+	GetAllInfo(c fiber.Ctx) error
 }
 
-type statusAbout struct{}
+type statusAbout struct{
+	cfg *config.Config
+}
 
 var routeDescriptions = map[string]string{
 	"GET /":        "Runtime overview and status",
@@ -23,12 +25,13 @@ var routeDescriptions = map[string]string{
 	"GET /user":    "Get all users",
 	"POST /user":   "Create user",
 	"DELETE /user": "Delete user",
-	"GET /healthz": "Health check",
-	"GET /Grafana": "Grafana dashboard",
+	"GET /livez":   "Liveness probe (process only)",
+	"GET /readyz":  "Readiness probe (pings database)",
+	"GET /grafana": "Grafana dashboard",
 }
 
-func (s statusAbout) GetAllInfo(c fiber.Ctx, cfg *config.Config) error {
-	//loop route
+func (s statusAbout) GetAllInfo(c fiber.Ctx) error {
+	cfg := s.cfg
 	routes := c.App().GetRoutes()
 	var endPoints strings.Builder
 	for _, route := range routes {
@@ -38,7 +41,7 @@ func (s statusAbout) GetAllInfo(c fiber.Ctx, cfg *config.Config) error {
 		key := fmt.Sprintf("%s %s", route.Method, route.Path)
 		desc, ok := routeDescriptions[key]
 		if !ok {
-			continue // ← ข้าม route ที่เราไม่ได้ตั้งใจโชว์
+			continue
 		}
 		endPoints.WriteString(fmt.Sprintf("\t%s %s - %s\n", route.Method, route.Path, desc))
 	}
@@ -90,4 +93,4 @@ func (s statusAbout) GetAllInfo(c fiber.Ctx, cfg *config.Config) error {
 	return c.SendString(output)
 }
 
-func ProvideStatusAbout() StatusAbout { return &statusAbout{} }
+func ProvideStatusAbout(cfg *config.Config) StatusAbout { return &statusAbout{cfg: cfg} }

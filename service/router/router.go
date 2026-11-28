@@ -6,15 +6,15 @@ import (
 	"DevOpsMiniProject/service/statusabout"
 	"DevOpsMiniProject/service/statushome"
 	"DevOpsMiniProject/service/user"
-
+	"DevOpsMiniProject/di/config"
 	"github.com/gofiber/fiber/v3"
 	"gorm.io/gorm"
 )
 
-func InitRouter(server *fiber.App, db *gorm.DB) {
+func InitRouter(server *fiber.App, db *gorm.DB, cfg *config.Config) {
 	userRepository := repository.ProvideUserRepository(db)
 	userService := user.ProvideUserService(userRepository)
-	aboutService := statusabout.ProvideStatusAbout()
+	aboutService := statusabout.ProvideStatusAbout(cfg)
 	homeService := statushome.ProvideHomeService(userRepository)
 	healthzService := healthz.ProvideHealthzService(userRepository)
 
