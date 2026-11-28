@@ -17,7 +17,7 @@ func InitApiServer(db *gorm.DB, cfg *config.Config) error {
 	app := fiber.New()
 	app.Use(logger.New())
 	app.Use(util.CountRequests("/livez", "/readyz"))
-	router.InitRouter(app, db)
+	router.InitRouter(app, db, cfg)
 
 	// ctx จะถูก cancel เมื่อได้ SIGINT (Ctrl+C) หรือ SIGTERM (จาก k8s)
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
