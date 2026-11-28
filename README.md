@@ -137,6 +137,11 @@ flowchart LR
   namespace เปิด **Pod Security Admission `restricted`** ปฏิเสธ privileged pod แม้ผู้สั่ง
   จะเป็น admin ทดสอบสองทาง: deploy ผ่าน (สิทธิ์พอ) และคำสั่งนอกขอบเขตได้ `Forbidden`
   (สิทธิ์ไม่เกิน) — Role ถูกสร้างโดย Ansible ไม่ใช่ CI จึงแก้สิทธิ์ตัวเองไม่ได้
+- **Pod ไม่ถือ token ของ Kubernetes** — แอปไม่เคยเรียก Kubernetes API จึงตั้ง
+  `automountServiceAccountToken: false` ทั้ง Deployment และ migration Job ถ้าแอปถูกเจาะ
+  ก็ไม่มี token ของ ServiceAccount `default` ให้เอาไปลองยิง API และถ้าวันหนึ่งมีคนผูก Role
+  ให้ `default` สิทธิ์นั้นก็ไม่ไหลเข้า pod โดยไม่ตั้งใจ (ตัวตนของ CI คือ `deployer`
+  ส่วนตัวตนของ pod คือ `default` เป็นคนละตัวกัน)
 - **CI runner เป็น code และไม่ใช้ root** — role `github_runner` ติดตั้ง GitHub Actions
   self-hosted runner ให้รันด้วย user `gha-runner` (ไม่ใช่ root) ตรวจ tarball ด้วย sha256
   ขอ registration token ผ่าน GitHub API ด้วย fine-grained PAT ที่เก็บใน Vault และให้
@@ -196,6 +201,13 @@ flowchart LR
     timeout ทำให้ไม่มี request ค้างจอง connection ไว้เมื่อ DB ค้าง
   - หมายเหตุ: ครอบคลุมกรณี DB ล่ม**ระหว่างรัน** ถ้า DB ล่มตอน pod เริ่ม แอปจะต่อ DB ไม่ได้
     แล้วจบ (CrashLoopBackOff) จนกว่า DB จะกลับมา
+- **หน้า home ไม่ค้างเมื่อ DB ค้าง** — ping database ภายใน 1 วินาที แยกสถานะ
+  🟢connected / 🟡timeout (DB ไม่ตอบทัน) / 🔴disconnected (ต่อไม่ได้) ต้องตั้ง timeout เอง
+  เพราะ `c.Context()` ของ Fiber v3 เป็น `context.Background()` ที่ไม่มีวันหมดเวลา
+- **นับ request ต่อ pod ทุก route** — middleware `util.CountRequests` ทำงานก่อนทุก route
+  (รวม 404) นับด้วย `atomic` จึงปลอดภัยเมื่อมีหลาย request พร้อมกัน และไม่นับ `/livez`,
+  `/readyz` เพราะ kubelet ยิง probe ตลอดเวลา ตัวเลขจะขึ้นเองแม้ไม่มีผู้ใช้ หน้า `/` แสดงยอด
+  ของ pod ที่ตอบ request นั้น (ค่าอยู่ในหน่วยความจำ เริ่มใหม่เมื่อ pod restart)
 - **HTTP status ตามความหมาย** — input ผิด 400, username ซ้ำ 409 (unique index +
   `TranslateError`), ไม่พบ user 404, สร้างสำเร็จ 201 ส่วน 500 บันทึกสาเหตุจริงใน log
   แต่ตอบผู้ใช้แค่ `internal error`
@@ -275,11 +287,11 @@ flowchart LR
 │   ├── router/               # ผูก URL → handler และประกอบ dependency (repository → services)
 │   ├── user/                 # POST/GET/DELETE /user + handler tests (fake repository)
 │   ├── healthz/              # /livez, /readyz (timeout 800ms) + tests
-│   ├── statushome/           # หน้า /
+│   ├── statushome/           # หน้า / (สถานะ pod, DB ping timeout 1s, จำนวน request)
 │   └── statusabout/          # หน้า /about
 ├── repository/               # Data access layer (GORM) + interface UserRepository
 ├── entity/                   # Domain models
-├── util/                     # Build info, request validation + unit tests
+├── util/                     # Build info, ตัวนับ request (middleware), request validation + unit tests
 ├── k8s/                      # ===== CI deploy (ของแอป ทุก release) =====
 │   ├── configmap-dev.yaml / configmap-prd.yaml
 │   ├── app.yaml              # Deployment
@@ -316,7 +328,7 @@ flowchart LR
 
 | Method | Path | คำอธิบาย | Status |
 |---|---|---|---|
-| `GET` | `/` | ภาพรวมสถานะ runtime | 200 |
+| `GET` | `/` | ภาพรวมสถานะ runtime: pod, uptime, จำนวน request ของ pod นี้, สถานะ DB | 200 |
 | `GET` | `/about` | ข้อมูล service (version, build time, commit) | 200 |
 | `GET` | `/livez` | Liveness probe (เช็คแค่ process) | 200 |
 | `GET` | `/readyz` | Readiness probe (ping DB ภายใน 800ms) | 200 / 503 |
@@ -334,6 +346,7 @@ go test ./... -race -cover
 - **handler tests** (`service/user`, `service/healthz`) ใช้ fake repository แทน database
   จึงรันได้ทุกที่ รวมถึงใน CI โดยไม่ต้องมี MySQL
 - **unit tests** ของ build info (`util`) เช่น แปลงเวลา RFC3339 เป็นเวลาไทยและรับมือค่าผิดรูปแบบ
+  และ middleware นับ request (นับทุก path รวม 404 แต่ข้าม path ของ probe)
 - ส่วนที่ fake repository ครอบไม่ถึง (คำสั่ง SQL จริง, unique index) ทดสอบบน dev cluster
 
 ---

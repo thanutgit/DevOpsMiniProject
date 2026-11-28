@@ -7,7 +7,7 @@ import (
 	"os/signal"
 	"syscall"
 	"time"
-
+	"DevOpsMiniProject/util"
 	"github.com/gofiber/fiber/v3"
 	"github.com/gofiber/fiber/v3/middleware/logger"
 	"gorm.io/gorm"
@@ -16,6 +16,7 @@ import (
 func InitApiServer(db *gorm.DB, cfg *config.Config) error {
 	app := fiber.New()
 	app.Use(logger.New())
+	app.Use(util.CountRequests("/livez", "/readyz"))
 	router.InitRouter(app, db)
 
 	// ctx จะถูก cancel เมื่อได้ SIGINT (Ctrl+C) หรือ SIGTERM (จาก k8s)
