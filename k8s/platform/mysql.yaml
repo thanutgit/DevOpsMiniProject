@@ -1,0 +1,129 @@
+# MySQL ใน cluster (แทน Aiven free tier ที่ปิดตัว 21 ธ.ค. 2026)
+# ดูแลโดย platform (Ansible) เหมือน routing — CI (deployer) ไม่มีสิทธิ์แตะ
+# รหัสผ่านอยู่ใน Secret mysql-secret ที่ Ansible สร้างจาก Vault (ไม่อยู่ในไฟล์นี้)
+apiVersion: v1
+kind: Service
+metadata:
+  name: mysql
+  namespace: devops-project
+spec:
+  selector:
+    app: mysql
+  ports:
+    - port: 3306
+      targetPort: 3306
+  type: ClusterIP                 # ใช้ได้แค่ใน cluster ไม่เปิดออกนอก
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: mysql
+  namespace: devops-project
+spec:
+  serviceName: mysql
+  replicas: 1                     # MySQL ไม่ได้ทำ replication → ห้ามเพิ่มเป็น 2
+  selector:
+    matchLabels:
+      app: mysql
+  template:
+    metadata:
+      labels:
+        app: mysql
+    spec:
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 60   # ให้ MySQL flush ข้อมูลลง disk ก่อนถูก kill
+      securityContext:                    # ผ่าน PSA restricted: รันเป็น user mysql (999) ไม่ใช่ root
+        runAsNonRoot: true
+        runAsUser: 999
+        runAsGroup: 999
+        fsGroup: 999
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: mysql
+          image: mysql:8.4                 # LTS — pin เป็นเลข patch (เช่น 8.4.x) ทีหลัง
+          args:
+            - --performance-schema=OFF     # ประหยัด RAM ราว 300–400MB บน VM เล็ก
+            - --innodb-buffer-pool-size=128M
+          env:
+            - name: MYSQL_ROOT_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: mysql-secret
+                  key: root-password
+            - name: MYSQL_DATABASE
+              value: devops_project
+            - name: MYSQL_USER
+              value: app
+            - name: MYSQL_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: mysql-secret
+                  key: app-password
+          ports:
+            - containerPort: 3306
+          readinessProbe:                  # รับ connection ได้ = พร้อม
+            tcpSocket:
+              port: 3306
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          livenessProbe:                   # เผื่อเวลาเริ่มครั้งแรก (สร้าง datadir ใช้เวลานาน)
+            tcpSocket:
+              port: 3306
+            initialDelaySeconds: 120
+            periodSeconds: 20
+            failureThreshold: 3
+          resources:
+            requests:
+              memory: "256Mi"
+              cpu: "100m"
+            limits:
+              memory: "1Gi"
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/mysql    # ข้อมูลจริง → PVC (อยู่รอดเมื่อ pod ถูกสร้างใหม่)
+            - name: run
+              mountPath: /var/run/mysqld   # socket + pid (root fs เป็น read-only)
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: run
+          emptyDir: {}
+        - name: tmp
+          emptyDir: {}
+  volumeClaimTemplates:                    # StatefulSet สร้าง PVC data-mysql-0 ให้เอง
+    - metadata:
+        name: data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        storageClassName: local-path       # provisioner ที่มากับ k3s (เก็บบน disk ของ node)
+        resources:
+          requests:
+            storage: 2Gi
+---
+# ให้เฉพาะแอปและ migration Job ต่อ MySQL ได้ pod อื่นใน cluster เข้าไม่ได้
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: mysql-allow-app
+  namespace: devops-project
+spec:
+  podSelector:
+    matchLabels:
+      app: mysql
+  policyTypes: ["Ingress"]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app: devops-project                          # pod ของแอป
+        - podSelector:
+            matchLabels:
+              batch.kubernetes.io/job-name: devops-project-job   # migration Job
+      ports:
+        - port: 3306

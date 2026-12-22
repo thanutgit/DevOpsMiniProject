@@ -122,3 +122,25 @@
     - deployer-rbac.yaml
     - "app-network-{{ env_name }}.yaml"
     - "grafana-ingress-{{ env_name }}.yaml"
+# MySQL ใน cluster: Secret ต้องมาก่อน StatefulSet (pod อ่านรหัสจาก Secret ตอนเริ่ม)
+- name: Create MySQL secret from Vault
+  kubernetes.core.k8s:
+    state: present
+    kubeconfig: "{{ kubeconfig_path }}"
+    definition:
+      apiVersion: v1
+      kind: Secret
+      metadata:
+        name: mysql-secret
+        namespace: devops-project
+      type: Opaque
+      stringData:
+        root-password: "{{ mysql_root_password }}"
+        app-password: "{{ mysql_app_password }}"
+  no_log: true
+
+- name: Apply MySQL (StatefulSet, Service, NetworkPolicy)
+  kubernetes.core.k8s:
+    state: present
+    kubeconfig: "{{ kubeconfig_path }}"
+    definition: "{{ lookup('file', platform_dir + '/mysql.yaml') | from_yaml_all | list }}"
