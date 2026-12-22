@@ -9,9 +9,6 @@
 
 🔗 **Live:** https://45.150.128.180.nip.io
 
-> ใช้ Aiven MySQL free tier ซึ่งจะปิดตัวเองเมื่อไม่มีการใช้งาน หากเข้าไม่ได้แปลว่า
-> database อยู่ในสถานะพัก
-
 ---
 
 ## ภาพรวม (Overview)
@@ -30,8 +27,10 @@ variable:
 
 | Environment | Infrastructure | Database | เข้าถึง |
 |---|---|---|---|
-| **dev** | k3s บน VirtualBox VM 2 เครื่อง (master + worker) สร้างจาก playbook เดียวกับ prd | Aiven MySQL (database `*_dev`) | HTTP ผ่าน IP ของ VM |
-| **prd** | k3s บน VPS 2 เครื่อง (control-plane 1 + worker 1) | Aiven MySQL (database production) | HTTPS ผ่าน `45.150.128.180.nip.io` |
+| **dev** | k3s บน VirtualBox VM 2 เครื่อง (master + worker) สร้างจาก playbook เดียวกับ prd | MySQL ใน cluster ของ dev (StatefulSet) | HTTP ผ่าน IP ของ VM |
+| **prd** | k3s บน VPS 2 เครื่อง (control-plane 1 + worker 1) | MySQL ใน cluster ของ prd (StatefulSet) | HTTPS ผ่าน `45.150.128.180.nip.io` |
+
+> แต่ละ environment มี MySQL ของตัวเอง ใช้ manifest เดียวกันแต่ข้อมูลและรหัสผ่านแยกกัน
 
 > dev ไม่มี TLS เพราะอยู่ใน IP ภายใน Let's Encrypt ยิงเข้ามาตรวจ (HTTP-01) ไม่ถึง
 
@@ -54,10 +53,12 @@ flowchart TD
     Svc --> P2[app-api pod]
     Svc --> P3[app-api pod]
     HPA[HorizontalPodAutoscaler<br/>CPU 85%, 3-6 replicas] -.scales.-> Svc
-    P1 --> DB[(Aiven MySQL)]
-    P2 --> DB
-    P3 --> DB
-    Job[migrate Job<br/>รันก่อน app] --> DB
+    P1 --> DBSvc[mysql Service]
+    P2 --> DBSvc
+    P3 --> DBSvc
+    Job[migrate Job<br/>รันก่อน app] --> DBSvc
+    DBSvc --> DB[(MySQL StatefulSet<br/>mysql-0 + PVC)]
+    NP[NetworkPolicy<br/>รับเฉพาะแอป + migrate Job] -.guards.-> DB
 
     subgraph Cluster["k3s cluster (master + worker)"]
         Traefik
@@ -69,6 +70,9 @@ flowchart TD
         HPA
         Job
         Graf
+        DBSvc
+        DB
+        NP
     end
 ```
 
@@ -97,11 +101,11 @@ flowchart LR
 | **Orchestration** | Kubernetes (k3s), Traefik Ingress, Helm |
 | **Infrastructure as Code** | Ansible (roles: common, k3s_server, k3s_agent, platform, github_runner), Ansible Vault |
 | **TLS** | cert-manager, Let's Encrypt (HTTP-01) |
-| **Security** | Trivy (scan repo + image ก่อน push), Kubernetes RBAC + Pod Security Admission, securityContext (non-root, read-only filesystem) |
+| **Security** | Trivy (scan repo + image ก่อน push), Kubernetes RBAC + Pod Security Admission, NetworkPolicy, securityContext (non-root, read-only filesystem) |
 | **CI/CD** | GitHub Actions, Docker Buildx (GHA layer cache), self-hosted runners, GitHub Environments |
 | **Monitoring / Alerting** | Prometheus, Grafana, Alertmanager (kube-prometheus-stack), แจ้งเตือนผ่าน Discord |
 | **Testing** | Go testing (table-driven, handler tests ด้วย fake repository, `-race`), k6 (load testing) |
-| **Database** | MySQL (Aiven) |
+| **Database** | MySQL 8.4 LTS ใน cluster (StatefulSet + PersistentVolume ด้วย `local-path`) |
 | **Infrastructure** | VPS (production), VirtualBox (development) |
 
 ---
@@ -199,8 +203,13 @@ flowchart LR
   - `/readyz` (readiness) — ping database ภายใน **800ms** (สั้นกว่า timeout 1 วินาทีของ
     probe) ไม่ผ่านตอบ 503 → pod หยุดรับ traffic แต่ไม่ถูก restart และกลับมาเองเมื่อ DB ฟื้น
     timeout ทำให้ไม่มี request ค้างจอง connection ไว้เมื่อ DB ค้าง
-  - หมายเหตุ: ครอบคลุมกรณี DB ล่ม**ระหว่างรัน** ถ้า DB ล่มตอน pod เริ่ม แอปจะต่อ DB ไม่ได้
-    แล้วจบ (CrashLoopBackOff) จนกว่า DB จะกลับมา
+  - หมายเหตุ: ครอบคลุมกรณี DB ล่ม**ระหว่างรัน** ตอน pod เริ่ม แอปลองต่อ DB ซ้ำก่อน
+    (ดูหัวข้อถัดไป) ถ้ายังต่อไม่ได้จึงจบ (CrashLoopBackOff) จนกว่า DB จะกลับมา
+- **ต่อ DB ซ้ำแบบ backoff ตอนเริ่ม** — ช่วงวินาทีแรกที่ pod เกิด NetworkPolicy อาจยังไม่รู้จัก
+  IP ใหม่ หรือ MySQL อาจกำลัง restart แอปจึงลองต่อสูงสุด 5 ครั้ง รอ 2/4/6/8 วินาที
+  (รวมราว 20 วินาที น้อยกว่าเวลาที่ liveness probe จะ kill pod) ก่อนยอมแพ้พร้อม error
+  ที่บอกจำนวนครั้ง — เจอจาก migration Job ที่ล้มทุกครั้งทั้งที่ label ถูก ไล่หาสาเหตุด้วยการ
+  ทดสอบทีละตัวแปร (label, node, จังหวะเวลา) จนพบว่าเป็นจังหวะที่ policy ยังตามไม่ทัน
 - **หน้า home ไม่ค้างเมื่อ DB ค้าง** — ping database ภายใน 1 วินาที แยกสถานะ
   🟢connected / 🟡timeout (DB ไม่ตอบทัน) / 🔴disconnected (ต่อไม่ได้) ต้องตั้ง timeout เอง
   เพราะ `c.Context()` ของ Fiber v3 เป็น `context.Background()` ที่ไม่มีวันหมดเวลา
@@ -208,6 +217,17 @@ flowchart LR
   (รวม 404) นับด้วย `atomic` จึงปลอดภัยเมื่อมีหลาย request พร้อมกัน และไม่นับ `/livez`,
   `/readyz` เพราะ kubelet ยิง probe ตลอดเวลา ตัวเลขจะขึ้นเองแม้ไม่มีผู้ใช้ หน้า `/` แสดงยอด
   ของ pod ที่ตอบ request นั้น (ค่าอยู่ในหน่วยความจำ เริ่มใหม่เมื่อ pod restart)
+- **MySQL ใน cluster (stateful workload)** — ย้ายจาก Aiven หลังผู้ให้บริการเลิก MySQL
+  free tier (ธ.ค. 2026) มาเป็น **StatefulSet** 1 replica ที่ผูกกับ PVC ของตัวเอง
+  (`volumeClaimTemplates`) pod ถูกสร้างใหม่ข้อมูลยังอยู่ ดูแลโดย platform (Ansible) เหมือน
+  routing: รหัสผ่านอยู่ใน Vault และ Ansible สร้าง Secret ให้ (`no_log`) แอปใช้ user `app`
+  ที่เข้าถึงได้แค่ database ของตัวเอง ไม่ใช้ root ผ่าน PSA `restricted` (รันเป็น UID 999,
+  root filesystem read-only เขียนได้แค่ datadir บน PVC และ `emptyDir` ของ socket/tmp)
+  มี **NetworkPolicy** ให้เฉพาะ pod แอปและ migration Job ต่อ port 3306 ได้ Service เป็น
+  ClusterIP ไม่เปิดออกนอก cluster และตั้ง `terminationGracePeriodSeconds: 60` ให้ MySQL
+  flush ข้อมูลลง disk ก่อนถูก kill (ในงานจริงระดับ production มักเลือก managed DB เช่น RDS
+  เพื่อได้ backup/HA สำเร็จรูป โปรเจคนี้เลือก self-host เพื่อลดค่าใช้จ่ายและเรียนรู้การดูแล
+  stateful workload)
 - **HTTP status ตามความหมาย** — input ผิด 400, username ซ้ำ 409 (unique index +
   `TranslateError`), ไม่พบ user 404, สร้างสำเร็จ 201 ส่วน 500 บันทึกสาเหตุจริงใน log
   แต่ตอบผู้ใช้แค่ `internal error`
@@ -224,7 +244,7 @@ flowchart LR
   ConfigMap และ Ingress แยกไฟล์ต่อ environment
 - **แยก platform กับ application** — Ansible ดูแลของที่ตั้งครั้งเดียวต่อ cluster
   (`k8s/platform/`: namespace + Pod Security, RBAC ของ CI, Service/Ingress ของแอป,
-  monitoring, cert-manager) ส่วน CI deploy เฉพาะ workload ที่เปลี่ยนทุก release
+  MySQL, monitoring, cert-manager) ส่วน CI deploy เฉพาะ workload ที่เปลี่ยนทุก release
   (Secret, ConfigMap, migration Job, Deployment, HPA)
 - **Monitoring stack** — Prometheus + Grafana ติดตั้งผ่าน Helm เปิดที่ `/grafana`
 - **Alert เมื่อ certificate ใกล้หมดอายุ** — ให้ Prometheus เก็บ metrics ของ cert-manager
@@ -282,9 +302,9 @@ flowchart LR
 ```
 .
 ├── cmd/                      # Entrypoint: main → run() เลือกโหมด server / migrator
-├── di/                       # setup: config (อ่าน env ครั้งเดียว), database, server (graceful shutdown)
+├── di/                       # setup: config (อ่าน env ครั้งเดียว), database (retry ตอนเริ่ม), server (graceful shutdown)
 ├── service/
-│   ├── router/               # ผูก URL → handler และประกอบ dependency (repository → services)
+│   ├── router/               # ผูก URL → handler และประกอบ dependency (repository → services) + test
 │   ├── user/                 # POST/GET/DELETE /user + handler tests (fake repository)
 │   ├── healthz/              # /livez, /readyz (timeout 800ms) + tests
 │   ├── statushome/           # หน้า / (สถานะ pod, DB ping timeout 1s, จำนวน request)
@@ -301,6 +321,7 @@ flowchart LR
 │       ├── app-namespace.yaml        # namespace + Pod Security restricted
 │       ├── deployer-rbac.yaml        # ServiceAccount + Role ของ CI
 │       ├── app-network-vm.yaml / app-network-prd.yaml       # Service + Ingress ของแอป
+│       ├── mysql.yaml                # MySQL StatefulSet + PVC + Service + NetworkPolicy
 │       ├── grafana-ingress-vm.yaml / grafana-ingress-prd.yaml
 │       ├── cluster-issuer.yaml       # Let's Encrypt staging + production
 │       ├── cert-manager-values.yaml  # ค่าของ cert-manager (เปิด ServiceMonitor)
@@ -345,6 +366,8 @@ go test ./... -race -cover
 ```
 - **handler tests** (`service/user`, `service/healthz`) ใช้ fake repository แทน database
   จึงรันได้ทุกที่ รวมถึงใน CI โดยไม่ต้องมี MySQL
+- **router test** (`service/router`) ประกอบ route จริงทั้งชุดแล้วยิง `/livez` `/about`
+  handler ที่ signature ผิดจะ compile ผ่านแต่ทำให้ Fiber panic ตอน start test นี้จับได้ใน CI
 - **unit tests** ของ build info (`util`) เช่น แปลงเวลา RFC3339 เป็นเวลาไทยและรับมือค่าผิดรูปแบบ
   และ middleware นับ request (นับทุก path รวม 404 แต่ข้าม path ของ probe)
 - ส่วนที่ fake repository ครอบไม่ถึง (คำสั่ง SQL จริง, unique index) ทดสอบบน dev cluster
@@ -369,8 +392,9 @@ go test ./... -race -cover
 
 1. เตรียมเครื่อง Ubuntu 24.04 ที่มี **IP คงที่** และ SSH ด้วย key ได้ แล้วใส่ใน
    `ansible/inventory.ini`
-2. สร้างไฟล์ secret ด้วย Ansible Vault (ใส่ `discord_webhook_url`, `grafana_admin_password`
-   และ `github_runner_pat` — fine-grained PAT เฉพาะ repo นี้ สิทธิ์ Administration: Read and write)
+2. สร้างไฟล์ secret ด้วย Ansible Vault (ใส่ `discord_webhook_url`, `grafana_admin_password`,
+   `mysql_root_password`, `mysql_app_password` และ `github_runner_pat` — fine-grained PAT
+   เฉพาะ repo นี้ สิทธิ์ Administration: Read and write)
    และติดตั้ง collection:
    ```bash
    cd ansible
@@ -384,7 +408,10 @@ go test ./... -race -cover
    ansible-playbook site.yaml -K --ask-vault-pass
    # prd: ansible-playbook -i inventory-prd.ini site.yaml --ask-vault-pass --check --diff
    ```
-4. ถ้าผู้ให้บริการมี firewall ภายนอก ให้เปิด port 22, 80 และ 443 (firewall ของ OS
+4. ตั้ง secret ของ GitHub Environment (`Dev` / `Prd`) ให้แอปต่อ MySQL ใน cluster:
+   `DB_HOST=mysql.devops-project.svc.cluster.local`, `DB_PORT=3306`, `DB_NAME=devops_project`,
+   `DB_USER=app`, `DB_PASSWORD` = `mysql_app_password` ของ environment นั้น
+5. ถ้าผู้ให้บริการมี firewall ภายนอก ให้เปิด port 22, 80 และ 443 (firewall ของ OS
    จัดการโดย Ansible แล้ว — เปิดสาธารณะแค่ 3 port นี้ และให้ node คุยกันได้ทุก port)
 
 > cluster prd ถูกตั้งด้วยมือก่อนมี playbook ขั้นตอนที่ทำมือและปัญหาที่เจอ
