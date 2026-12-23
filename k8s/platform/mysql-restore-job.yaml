@@ -1,0 +1,83 @@
+# Restore MySQL จากไฟล์ใน PVC mysql-backup — สั่งผ่าน workflow "Restore Database" เท่านั้น
+# 1) dump ข้อมูลปัจจุบันเก็บไว้ก่อน (pre-restore-*.sql) เผื่อ restore ผิดไฟล์
+# 2) restore ไฟล์ที่เลือก (latest = backup รายวันล่าสุด)
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: mysql-restore
+  namespace: devops-project
+spec:
+  backoffLimit: 0 
+  activeDeadlineSeconds: 600
+  ttlSecondsAfterFinished: 3600
+  template:
+    metadata:
+      labels:
+        app: mysql-backup         
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 999
+        runAsGroup: 999
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: restore
+          image: mysql:8.4
+          command: ["bash", "-c"]
+          args:
+            - |
+              set -uo pipefail
+              host=mysql.devops-project.svc.cluster.local
+              # เลือกไฟล์
+              if [ "$BACKUP_FILE" = "latest" ]; then
+                f=$(ls -1t /backup/devops_project-*.sql 2>/dev/null | head -n 1)
+              else
+                f="/backup/$BACKUP_FILE"
+              fi
+              if [ -z "$f" ] || [ ! -f "$f" ]; then
+                echo "backup file not found: ${f:-<none>}"; ls -lh /backup; exit 1
+              fi
+              echo "restore from: $f"
+              # รอ network (NetworkPolicy กับ pod ใหม่) แล้ว dump ของปัจจุบันเก็บไว้ก่อน
+              pre="/backup/pre-restore-$(date +%Y%m%d-%H%M%S).sql"
+              ok=0
+              for i in 1 2 3 4 5; do
+                if mysqldump -h "$host" -u app --single-transaction --no-tablespaces \
+                    devops_project > "$pre"; then ok=1; break; fi
+                echo "connect failed (attempt $i/5), retrying..."; sleep $((i * 5))
+              done
+              if [ "$ok" != 1 ]; then rm -f "$pre"; echo "cannot reach MySQL, nothing changed"; exit 1; fi
+              echo "current data saved to: $pre"
+              # restore
+              if mysql -h "$host" -u app devops_project < "$f"; then
+                echo "restore OK from $f"
+              else
+                echo "restore FAILED — current data before restore is in $pre"; exit 1
+              fi
+          env:
+            - name: BACKUP_FILE
+              value: "BACKUP_FILE_PLACEHOLDER"   # workflow แทนค่าให้
+            - name: MYSQL_PWD
+              valueFrom:
+                secretKeyRef:
+                  name: mysql-secret
+                  key: app-password
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: backup
+              mountPath: /backup
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: backup
+          persistentVolumeClaim:
+            claimName: mysql-backup
+        - name: tmp
+          emptyDir: {}
