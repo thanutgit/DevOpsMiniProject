@@ -139,8 +139,11 @@
         app-password: "{{ mysql_app_password }}"
   no_log: true
 
-- name: Apply MySQL (StatefulSet, Service, NetworkPolicy)
+- name: Apply MySQL (StatefulSet, Service, NetworkPolicy) and daily backup
   kubernetes.core.k8s:
     state: present
     kubeconfig: "{{ kubeconfig_path }}"
-    definition: "{{ lookup('file', platform_dir + '/mysql.yaml') | from_yaml_all | list }}"
+    definition: "{{ lookup('file', platform_dir + '/' + item) | from_yaml_all | list }}"
+  loop:
+    - mysql.yaml
+    - mysql-backup.yaml               # mysql-restore-job.yaml ใช้มือ ไม่ apply อัตโนมัติ

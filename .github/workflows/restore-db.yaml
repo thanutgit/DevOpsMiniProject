@@ -1,0 +1,70 @@
+name: Restore Database
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: 'Environment'
+        required: true
+        type: choice
+        options:
+          - dev
+          - prd
+      backup_file:
+        description: 'ไฟล์ backup (latest หรือ devops_project-YYYYMMDD-HHMMSS.sql)'
+        required: true
+        default: latest
+      confirm:
+        description: 'พิมพ์ RESTORE เพื่อยืนยัน (ข้อมูลปัจจุบันจะถูกเขียนทับ)'
+        required: true
+
+permissions:
+  contents: read
+
+# ไม่ให้ restore ซ้อนกับ deploy ของ environment เดียวกัน
+concurrency:
+  group: deploy-${{ inputs.environment }}
+  cancel-in-progress: false
+
+jobs:
+  Restore:
+    runs-on: ${{ inputs.environment == 'dev' && 'VirtualBox' || 'VPS' }}
+    environment: ${{ inputs.environment }}
+
+    env:
+      BACKUP_FILE: ${{ inputs.backup_file }}
+      CONFIRM: ${{ inputs.confirm }}
+      NS: devops-project
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Validate inputs
+        run: |
+          if [ "$CONFIRM" != "RESTORE" ]; then
+            echo "::error::confirm must be RESTORE"; exit 1
+          fi
+          if ! [[ "$BACKUP_FILE" =~ ^(latest|devops_project-[0-9]{8}-[0-9]{6}\.sql)$ ]]; then
+            echo "::error::invalid backup_file: $BACKUP_FILE"; exit 1
+          fi
+
+      - name: Show identity
+        run: kubectl auth whoami
+
+      - name: Run restore Job
+        run: |
+          sed -i "s|BACKUP_FILE_PLACEHOLDER|${BACKUP_FILE}|" k8s/mysql-restore-job.yaml
+          kubectl delete job mysql-restore -n "$NS" --ignore-not-found
+          kubectl apply -f k8s/mysql-restore-job.yaml
+          for i in $(seq 1 120); do
+            STATE=$(kubectl -n "$NS" get job mysql-restore \
+              -o jsonpath='{.status.conditions[?(@.status=="True")].type}')
+            if echo "$STATE" | grep -qw Complete; then break; fi
+            if echo "$STATE" | grep -qw Failed; then break; fi
+            sleep 5
+          done
+          kubectl -n "$NS" logs job/mysql-restore --tail=50 || true
+          if ! echo "$STATE" | grep -qw Complete; then
+            echo "::error::restore failed or timed out (state: ${STATE:-none})"
+            exit 1
+          fi

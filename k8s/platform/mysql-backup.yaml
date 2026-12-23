@@ -1,0 +1,110 @@
+# Backup MySQL รายวันด้วย mysqldump (ดูแลโดย platform / Ansible เหมือน mysql.yaml)
+# เก็บไฟล์ไว้ใน PVC แยกจาก data ของ MySQL และบังคับให้อยู่คนละ node กับ MySQL
+# → worker ที่มี MySQL พัง ยังมี backup เหลืออยู่บนอีก node
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: mysql-backup
+  namespace: devops-project
+spec:
+  accessModes: ["ReadWriteOnce"]
+  storageClassName: local-path      # disk ถูกสร้างบน node ที่ backup pod ตัวแรกได้ไป (ดู podAntiAffinity)
+  resources:
+    requests:
+      storage: 2Gi
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: mysql-backup
+  namespace: devops-project
+spec:
+  schedule: "0 2 * * *"             # ทุกวัน 02:00
+  timeZone: Asia/Bangkok
+  concurrencyPolicy: Forbid         # รอบก่อนยังไม่จบ ไม่เริ่มรอบใหม่ซ้อน
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 2
+      activeDeadlineSeconds: 600
+      template:
+        metadata:
+          labels:
+            app: mysql-backup       # NetworkPolicy ของ MySQL อนุญาต label นี้
+        spec:
+          restartPolicy: Never
+          automountServiceAccountToken: false
+          securityContext:          # ผ่าน PSA restricted
+            runAsNonRoot: true
+            runAsUser: 999
+            runAsGroup: 999
+            fsGroup: 999
+            seccompProfile:
+              type: RuntimeDefault
+          affinity:                 # ครั้งแรก: ห้ามอยู่ node เดียวกับ MySQL → PV ของ backup เกิดบนอีก node
+            podAntiAffinity:
+              requiredDuringSchedulingIgnoredDuringExecution:
+                - labelSelector:
+                    matchLabels:
+                      app: mysql
+                  topologyKey: kubernetes.io/hostname
+          containers:
+            - name: backup
+              image: mysql:8.4      # ใช้ mysqldump จาก image เดียวกับ server
+              command: ["bash", "-c"]
+              args:
+                - |
+                  set -uo pipefail
+                  out="/backup/devops_project-$(date +%Y%m%d-%H%M%S).sql"
+                  ok=0
+                  # pod ใหม่: NetworkPolicy อาจยังไม่รู้จัก IP ช่วงวินาทีแรก → ลองซ้ำ
+                  for i in 1 2 3 4 5; do
+                    if mysqldump -h mysql.devops-project.svc.cluster.local -u app \
+                         --single-transaction --no-tablespaces --routines --triggers \
+                         devops_project > "$out.tmp"; then
+                      ok=1; break
+                    fi
+                    echo "dump failed (attempt $i/5), retrying..."
+                    sleep $((i * 5))
+                  done
+                  if [ "$ok" != 1 ]; then
+                    rm -f "$out.tmp"; echo "backup FAILED"; exit 1
+                  fi
+                  mv "$out.tmp" "$out"      # ไฟล์ที่ชื่อลงท้าย .sql = dump สำเร็จครบเท่านั้น
+                  # เก็บไว้ 7 ไฟล์ล่าสุด
+                  n=0
+                  for f in $(ls -1t /backup/devops_project-*.sql); do
+                    n=$((n + 1))
+                    if [ "$n" -gt 7 ]; then rm -f -- "$f"; fi
+                  done
+                  echo "backup OK: $out"
+                  ls -lh /backup
+              env:
+                - name: MYSQL_PWD   # mysqldump อ่านรหัสจาก env นี้ (ไม่โผล่ใน argv / ps)
+                  valueFrom:
+                    secretKeyRef:
+                      name: mysql-secret
+                      key: app-password
+              resources:
+                requests:
+                  memory: "64Mi"
+                  cpu: "50m"
+                limits:
+                  memory: "256Mi"
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: ["ALL"]
+              volumeMounts:
+                - name: backup
+                  mountPath: /backup
+                - name: tmp
+                  mountPath: /tmp
+          volumes:
+            - name: backup
+              persistentVolumeClaim:
+                claimName: mysql-backup
+            - name: tmp
+              emptyDir: {}

@@ -124,5 +124,8 @@ spec:
         - podSelector:
             matchLabels:
               batch.kubernetes.io/job-name: devops-project-job   
+        - podSelector:
+            matchLabels:
+              app: mysql-backup   
       ports:
         - port: 3306
