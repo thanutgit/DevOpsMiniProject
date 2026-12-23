@@ -61,8 +61,8 @@ spec:
                   # pod ใหม่: NetworkPolicy อาจยังไม่รู้จัก IP ช่วงวินาทีแรก → ลองซ้ำ
                   for i in 1 2 3 4 5; do
                     if mysqldump -h mysql.devops-project.svc.cluster.local -u app \
-                         --single-transaction --no-tablespaces --routines --triggers \
-                         devops_project > "$out.tmp"; then
+                        --single-transaction --no-tablespaces --routines --triggers \
+                        devops_project > "$out.tmp"; then
                       ok=1; break
                     fi
                     echo "dump failed (attempt $i/5), retrying..."
@@ -108,3 +108,7 @@ spec:
                 claimName: mysql-backup
             - name: tmp
               emptyDir: {}
+          tolerations:           
+            - key: node-role.kubernetes.io/control-plane
+              operator: Exists
+              effect: NoSchedule
