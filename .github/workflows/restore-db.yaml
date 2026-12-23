@@ -11,7 +11,7 @@ on:
           - dev
           - prd
       backup_file:
-        description: 'ไฟล์ backup (latest หรือ devops_project-YYYYMMDD-HHMMSS.sql)'
+        description: 'ไฟล์ backup (latest, devops_project-YYYYMMDD-HHMMSS.sql หรือ pre-restore-YYYYMMDD-HHMMSS.sql)'
         required: true
         default: latest
       confirm:
@@ -44,7 +44,7 @@ jobs:
           if [ "$CONFIRM" != "RESTORE" ]; then
             echo "::error::confirm must be RESTORE"; exit 1
           fi
-          if ! [[ "$BACKUP_FILE" =~ ^(latest|devops_project-[0-9]{8}-[0-9]{6}\.sql)$ ]]; then
+          if ! [[ "$BACKUP_FILE" =~ ^(latest|(devops_project|pre-restore)-[0-9]{8}-[0-9]{6}\.sql)$ ]]; then
             echo "::error::invalid backup_file: $BACKUP_FILE"; exit 1
           fi
 
