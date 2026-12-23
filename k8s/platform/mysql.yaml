@@ -12,7 +12,7 @@ spec:
   ports:
     - port: 3306
       targetPort: 3306
-  type: ClusterIP                 # ใช้ได้แค่ใน cluster ไม่เปิดออกนอก
+  type: ClusterIP                
 ---
 apiVersion: apps/v1
 kind: StatefulSet
@@ -21,7 +21,7 @@ metadata:
   namespace: devops-project
 spec:
   serviceName: mysql
-  replicas: 1                     # MySQL ไม่ได้ทำ replication → ห้ามเพิ่มเป็น 2
+  replicas: 1                  
   selector:
     matchLabels:
       app: mysql
@@ -31,8 +31,8 @@ spec:
         app: mysql
     spec:
       automountServiceAccountToken: false
-      terminationGracePeriodSeconds: 60   # ให้ MySQL flush ข้อมูลลง disk ก่อนถูก kill
-      securityContext:                    # ผ่าน PSA restricted: รันเป็น user mysql (999) ไม่ใช่ root
+      terminationGracePeriodSeconds: 60   
+      securityContext:                
         runAsNonRoot: true
         runAsUser: 999
         runAsGroup: 999
@@ -41,9 +41,9 @@ spec:
           type: RuntimeDefault
       containers:
         - name: mysql
-          image: mysql:8.4                 # LTS — pin เป็นเลข patch (เช่น 8.4.x) ทีหลัง
+          image: mysql:8.4               
           args:
-            - --performance-schema=OFF     # ประหยัด RAM ราว 300–400MB บน VM เล็ก
+            - --performance-schema=OFF   
             - --innodb-buffer-pool-size=128M
           env:
             - name: MYSQL_ROOT_PASSWORD
@@ -62,12 +62,12 @@ spec:
                   key: app-password
           ports:
             - containerPort: 3306
-          readinessProbe:                  # รับ connection ได้ = พร้อม
+          readinessProbe:             
             tcpSocket:
               port: 3306
             initialDelaySeconds: 10
             periodSeconds: 10
-          livenessProbe:                   # เผื่อเวลาเริ่มครั้งแรก (สร้าง datadir ใช้เวลานาน)
+          livenessProbe:                
             tcpSocket:
               port: 3306
             initialDelaySeconds: 120
@@ -86,9 +86,9 @@ spec:
               drop: ["ALL"]
           volumeMounts:
             - name: data
-              mountPath: /var/lib/mysql    # ข้อมูลจริง → PVC (อยู่รอดเมื่อ pod ถูกสร้างใหม่)
+              mountPath: /var/lib/mysql
             - name: run
-              mountPath: /var/run/mysqld   # socket + pid (root fs เป็น read-only)
+              mountPath: /var/run/mysqld   
             - name: tmp
               mountPath: /tmp
       volumes:
@@ -96,17 +96,16 @@ spec:
           emptyDir: {}
         - name: tmp
           emptyDir: {}
-  volumeClaimTemplates:                    # StatefulSet สร้าง PVC data-mysql-0 ให้เอง
+  volumeClaimTemplates:                 
     - metadata:
         name: data
       spec:
         accessModes: ["ReadWriteOnce"]
-        storageClassName: local-path       # provisioner ที่มากับ k3s (เก็บบน disk ของ node)
+        storageClassName: local-path       
         resources:
           requests:
             storage: 2Gi
 ---
-# ให้เฉพาะแอปและ migration Job ต่อ MySQL ได้ pod อื่นใน cluster เข้าไม่ได้
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -121,9 +120,9 @@ spec:
     - from:
         - podSelector:
             matchLabels:
-              app: devops-project                          # pod ของแอป
+              app: devops-project                     
         - podSelector:
             matchLabels:
-              batch.kubernetes.io/job-name: devops-project-job   # migration Job
+              batch.kubernetes.io/job-name: devops-project-job   
       ports:
         - port: 3306
