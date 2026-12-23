@@ -57,8 +57,10 @@ flowchart TD
     P2 --> DBSvc
     P3 --> DBSvc
     Job[migrate Job<br/>รันก่อน app] --> DBSvc
-    DBSvc --> DB[(MySQL StatefulSet<br/>mysql-0 + PVC)]
-    NP[NetworkPolicy<br/>รับเฉพาะแอป + migrate Job] -.guards.-> DB
+    DBSvc --> DB[(MySQL StatefulSet<br/>mysql-0 + PVC บน worker)]
+    NP[NetworkPolicy<br/>รับเฉพาะแอป, migrate Job, backup] -.guards.-> DB
+    Backup[backup CronJob<br/>ทุกวัน 02:00] -->|mysqldump| DBSvc
+    Backup --> BPVC[(backup PVC<br/>บน master)]
 
     subgraph Cluster["k3s cluster (master + worker)"]
         Traefik
@@ -73,6 +75,8 @@ flowchart TD
         DBSvc
         DB
         NP
+        Backup
+        BPVC
     end
 ```
 
@@ -105,7 +109,7 @@ flowchart LR
 | **CI/CD** | GitHub Actions, Docker Buildx (GHA layer cache), self-hosted runners, GitHub Environments |
 | **Monitoring / Alerting** | Prometheus, Grafana, Alertmanager (kube-prometheus-stack), แจ้งเตือนผ่าน Discord |
 | **Testing** | Go testing (table-driven, handler tests ด้วย fake repository, `-race`), k6 (load testing) |
-| **Database** | MySQL 8.4 LTS ใน cluster (StatefulSet + PersistentVolume ด้วย `local-path`) |
+| **Database** | MySQL 8.4 LTS ใน cluster (StatefulSet + PersistentVolume ด้วย `local-path`), backup รายวันด้วย CronJob + restore ผ่าน GitHub Actions |
 | **Infrastructure** | VPS (production), VirtualBox (development) |
 
 ---
@@ -223,11 +227,22 @@ flowchart LR
   routing: รหัสผ่านอยู่ใน Vault และ Ansible สร้าง Secret ให้ (`no_log`) แอปใช้ user `app`
   ที่เข้าถึงได้แค่ database ของตัวเอง ไม่ใช้ root ผ่าน PSA `restricted` (รันเป็น UID 999,
   root filesystem read-only เขียนได้แค่ datadir บน PVC และ `emptyDir` ของ socket/tmp)
-  มี **NetworkPolicy** ให้เฉพาะ pod แอปและ migration Job ต่อ port 3306 ได้ Service เป็น
+  มี **NetworkPolicy** ให้เฉพาะ pod แอป, migration Job และ backup/restore ต่อ port 3306 ได้ Service เป็น
   ClusterIP ไม่เปิดออกนอก cluster และตั้ง `terminationGracePeriodSeconds: 60` ให้ MySQL
   flush ข้อมูลลง disk ก่อนถูก kill (ในงานจริงระดับ production มักเลือก managed DB เช่น RDS
   เพื่อได้ backup/HA สำเร็จรูป โปรเจคนี้เลือก self-host เพื่อลดค่าใช้จ่ายและเรียนรู้การดูแล
   stateful workload)
+- **Backup รายวัน + restore ด้วยปุ่มเดียว** — CronJob `mysqldump --single-transaction`
+  (ไม่ล็อกตาราง) ทุกวัน 02:00 ด้วย user `app` (ไม่ใช่ root) เก็บ 7 ไฟล์ล่าสุด เขียนเป็น `.tmp`
+  ก่อนแล้วค่อย rename ไฟล์ที่ไม่ครบจึงไม่ถูกนับเป็น backup และส่งรหัสผ่านทาง `MYSQL_PWD`
+  (ไม่โผล่ใน `ps`) PVC ของ backup ถูกบังคับให้อยู่**คนละ node กับ MySQL** ด้วย
+  `podAntiAffinity` (ครั้งแรก disk ของ `local-path` เกิดตาม pod หลังจากนั้น PV มี
+  nodeAffinity ล็อกไว้) บน prd ที่ master มี taint `control-plane:NoSchedule` จึงใส่
+  toleration ให้ backup/restore เท่านั้น — restore สั่งจาก workflow **Restore Database**
+  (เลือก environment + ไฟล์ หรือ `latest` + พิมพ์ `RESTORE` ยืนยัน) Job จะ dump ข้อมูล
+  ปัจจุบันเป็น `pre-restore-*.sql` ก่อนเขียนทับทุกครั้ง จึงย้อนกลับได้เสมอ ทดสอบจริงบน prd
+  (สร้าง user → backup → ลบ → restore → ข้อมูลกลับมา) ข้อจำกัด: backup ยังอยู่ในผู้ให้บริการ
+  เดียวกัน ถ้า VPS ทั้ง 2 เครื่องหายจะหาย (ขั้นต่อไป: ส่งขึ้น object storage นอกระบบ)
 - **HTTP status ตามความหมาย** — input ผิด 400, username ซ้ำ 409 (unique index +
   `TranslateError`), ไม่พบ user 404, สร้างสำเร็จ 201 ส่วน 500 บันทึกสาเหตุจริงใน log
   แต่ตอบผู้ใช้แค่ `internal error`
@@ -282,6 +297,7 @@ flowchart LR
 | `ci.yaml` | push / PR | test (tidy, vet, build, test `-race -cover`) และ security (Trivy scan) ยกเลิกรอบเก่าเมื่อ push ซ้ำ |
 | `workflow.yaml` | manual | เช็ก CI → build (Buildx + cache) → Trivy scan → push image **dev** เข้า GHCR ใช้ tag แบบ calendar versioning ห้ามซ้ำ |
 | `promote.yaml` | manual | promote image จาก dev ไป prd โดยไม่ build ใหม่ ตรวจ commit อยู่บน main และ digest ตรงกัน |
+| `restore-db.yaml` | manual | restore MySQL จากไฟล์ backup (`latest` หรือระบุชื่อ) ต้องพิมพ์ `RESTORE` ยืนยัน dump ข้อมูลปัจจุบันเก็บก่อนทุกครั้ง ใช้สิทธิ์ `deployer` เดิม (สร้าง Job ได้) |
 | `workflow-deploy.yaml` | manual | deploy ขึ้น dev หรือ prd (self-hosted runner แยก label ต่อ environment, ใช้สิทธิ์ของ SA `deployer`) migrate ก่อน rollout และ rollback อัตโนมัติเมื่อ rollout ไม่ผ่าน |
 
 > `GITHUB_TOKEN` ของแต่ละ workflow ได้สิทธิ์เท่าที่ใช้ (`permissions:`) และค่าที่ผู้ใช้พิมพ์เข้ามา
@@ -316,12 +332,14 @@ flowchart LR
 │   ├── configmap-dev.yaml / configmap-prd.yaml
 │   ├── app.yaml              # Deployment
 │   ├── job.yaml              # DB migration Job
+│   ├── mysql-restore-job.yaml # restore Job (workflow Restore Database เป็นคน apply)
 │   ├── hpa.yaml              # HorizontalPodAutoscaler
 │   └── platform/             # ===== Ansible apply (ตั้งครั้งเดียวต่อ cluster) =====
 │       ├── app-namespace.yaml        # namespace + Pod Security restricted
 │       ├── deployer-rbac.yaml        # ServiceAccount + Role ของ CI
 │       ├── app-network-vm.yaml / app-network-prd.yaml       # Service + Ingress ของแอป
 │       ├── mysql.yaml                # MySQL StatefulSet + PVC + Service + NetworkPolicy
+│       ├── mysql-backup.yaml         # backup PVC + CronJob รายวัน (คนละ node กับ MySQL)
 │       ├── grafana-ingress-vm.yaml / grafana-ingress-prd.yaml
 │       ├── cluster-issuer.yaml       # Let's Encrypt staging + production
 │       ├── cert-manager-values.yaml  # ค่าของ cert-manager (เปิด ServiceMonitor)
@@ -383,6 +401,21 @@ go test ./... -race -cover
   ขึ้นเมื่อ CPU สูงต่อเนื่อง และ scale ลงหลังพ้น stabilization window
 
 ![Grafana dashboard แสดง CPU และ memory ของ pod](docs/grafana.png)
+
+---
+
+## Backup และ Restore
+
+| | ทำยังไง |
+|---|---|
+| **backup อัตโนมัติ** | CronJob `mysql-backup` ทุกวัน 02:00 (Asia/Bangkok) เก็บ 7 ไฟล์ล่าสุด |
+| **backup ทันที** | `kubectl create job --from=cronjob/mysql-backup backup-now -n devops-project` |
+| **ไฟล์อยู่ที่** | PVC `mysql-backup` บน node ที่ไม่ใช่ node ของ MySQL (`/var/lib/rancher/k3s/storage/*mysql-backup*/`) |
+| **restore** | Actions → **Restore Database** → environment, `backup_file` (`latest`, `devops_project-…sql` หรือ `pre-restore-…sql`), พิมพ์ `RESTORE` |
+| **ย้อน restore** | restore ไฟล์ `pre-restore-…sql` ที่ Job สร้างไว้ก่อนเขียนทับ |
+
+> restore เขียนทับข้อมูลทั้งตาราง (`DROP` + `CREATE` + `INSERT`) ข้อมูลที่เข้ามาหลังเวลา backup
+> จะหาย จึงมี `pre-restore` เป็นทางถอยทุกครั้ง
 
 ---
 
